@@ -1,0 +1,317 @@
+%% setup
+
+%mr clean
+clc
+clf
+clear
+close all
+
+%number of data points to consider ^2
+NN = [80 100 120 140];
+
+%number of trials over which to average
+ntrials = 100;
+
+%error vector
+err_vec = zeros(ntrials,length(NN));
+
+%number of nearest neighbors to consider
+K = 40;
+
+%degree of local polynomial fit
+ell = 6;
+
+%intrisinc dimension of solution manifold
+ddd = 2;
+
+%number of GMLS iterations to perform
+J = 2;
+
+%domain
+aa = 1;
+bb = 2;
+
+%loop over multiple trials for each value of N
+parfor aaa = 1:ntrials
+
+    %initialize holder variable
+    local_err = zeros(1, length(NN));
+
+    %loop over the number of different samples
+    for qqq = 1:length(NN)
+
+        %set number of samples
+        N = NN(qqq);
+
+
+        %% generate data
+
+        %uniformly distributed random samples in [a,b]^2
+        X = aa + (bb - aa) * rand(N^2, 2);
+
+        %include u
+        X = [X, exp(X(:,1)-X(:,2))];
+
+
+        %% estimate normal vectors: p = 0
+
+        %keep track of normal directions
+        S = zeros(3,N);
+        T1 = zeros(3,N);
+        T2 = zeros(3,N);
+
+        %nearest neighbors
+        [idx_all, ~] = knnsearch(X, X, 'K', K);
+
+        %for each data point x_i, we will do the following:
+        for i=1:size(X,1)
+
+            %find the K nearest neighbors of x_i and store them in neighbor
+            index = idx_all(i,:);
+            neighbor = X(index,:);
+
+            %construct the matrix M_i
+            M = neighbor' - X(i,:)';
+
+            %take the SVD of M
+            [U,~,~] = svd(M);
+
+            %track the left singular vector corresponding to largest sv (tangent vector approximation)
+            T1(:,i) = U(:,1);
+            T2(:,i) = U(:,2);
+
+            %find normal vector
+            S_temp = null([T1(:,i),T2(:,i)]');
+            S(:,i) = S_temp/norm(S_temp);
+
+
+            %% GMLS refinement
+
+            %iterate GMLS solver
+            for j=1:J
+
+                %project the differences onto tangent,normal plane for xi
+                x_proj = (M'*[T1(:,i),T2(:,i),S(:,i)])';
+
+                %form a vandermonde-like matrix
+                V = [];
+                for d = 1:ell
+                    for pp = 0:d
+                        qq = d - pp;
+                        if pp==0 && qq==0
+                            continue
+                        end
+                        V = [V, ((x_proj(1,2:end).^pp).*(x_proj(2,2:end).^qq))'];
+                    end
+                end
+
+                %solve for the coefficient
+                coeff = (V\(x_proj(3,2:end))');
+                a1 = coeff(1:2);
+
+                %update tangent vector
+                t_new1 = T1(:,i) + a1(2)*S(:,i);
+                t_new2 = T2(:,i) + a1(1)*S(:,i);
+                t_new1 = t_new1/norm(t_new1);
+                t_new2 = t_new2/norm(t_new2);
+
+                T1(:,i) = t_new1;
+                T2(:,i) = t_new2;
+
+                %update normal vector
+                s_new = null([T1(:,i),T2(:,i)]');
+                S(:,i) = s_new(:,1)/norm(s_new(:,1));
+
+            end
+        end
+
+
+        %% compute first derivatives
+
+        %solve a linear system for du
+        du = zeros(2,size(X,1));
+        for pp=1:size(X,1)
+            A = [T1(1:2,pp),T2(1:2,pp)]';
+            b = [T1(3,pp); T2(3,pp)];
+            du(:,pp) = A\b;
+        end
+
+        %ratio of tangent vector to compute x_t and y_t
+        X = [X, du(1,:)', du(2,:)'];
+
+
+        %% fit DE to ansatz
+
+        %initialize matrix
+        H = zeros(size(local_row_DE(X(1,:))'*local_row_DE(X(1,:))));
+
+        %populate the matrix
+        for i = 1:size(X,1)
+            H = H + local_row_DE(X(i,:))'*local_row_DE(X(i,:));
+        end
+
+        %take the SVD
+        [~,sig,V] = svd(H,'econ')
+        sig = diag(sig);
+
+        %extract the coefficients
+        my_coeff = V(:,end)
+
+        %plot the singular values
+        figure(1)
+        semilogy(sig,'k.-','LineWidth',1.5,'markersize',40)
+        xlabel('Index')
+        ylabel('Singular Value')
+        grid on
+        set(gca,'fontsize',15)
+        title('DE singular values')
+
+
+        %% extract normal vectors
+
+        %initialize normal vector
+        S_DE = zeros(5,size(X,1));
+
+        %compute the normal vector
+        for i = 1:size(X,1)
+            S_DE(:,i) = normal_vector(X(i,:),my_coeff);
+        end
+
+
+        %% estimate prolongated infinitesimal generator
+
+        %P'*P
+        A = zeros(12,12);
+        for i = 1:size(X,1)
+
+            % build small local rows for each S vector
+            p1 = local_row(X(i,:), S_DE(:,i));
+
+            % accumulate (P'*P)
+            A = A + p1'*p1;
+        end
+
+        %take the svd to approximate nullspace
+        [~,sv,V] = svd(A,'econ');
+
+        %singular values
+        sv = sqrt(diag(sv));
+
+        %approximation of the coefficients
+        c1 = V(:,end);
+        c2 = V(:,end-1);
+        c3 = V(:,end-2);
+        c4 = V(:,end-3);
+        c5 = V(:,end-4);
+        c6 = V(:,end-5);
+        c7 = V(:,end-6);
+        c8 = V(:,end-7);
+        c9 = V(:,end-8);
+        c10 = V(:,end-9);
+
+
+        %% error analysis
+
+        %define truth
+        truth = [0 1 -1 0 0 0 0 0 0 0 0 0;
+            0 0 0 0 0 0 0 0 0 1 -1 0;
+            0 0 0 0 0 1 -1 0 0 0 0 0;
+            0 1 1 0 0 1 1 0 0 0 0 0
+            1 0 0 0 0 0 0 0 0 0 0 0;
+            0 0 0 1 0 0 0 0 0 0 0 0;
+            0 0 0 0 1 0 0 0 0 0 0 0;
+            0 0 0 0 0 0 0 1 0 0 0 0;
+            0 0 0 0 0 0 0 0 1 0 0 0;
+            0 0 0 0 0 0 0 0 0 0 0 1]';
+
+        %compute the error
+        local_err(qqq) = abs(sin(subspace(truth,[c1,c2,c3,c4,c5,c6,c7,c8,c9,c10])));
+
+    end
+
+    %concatenate
+    err_vec(aaa, :) = local_err;
+
+end
+
+%do the average
+err_vec_avg = mean(err_vec);
+
+
+%% plot error
+
+%plot N
+plot_N = NN;
+
+%theory
+theory = (log(plot_N).^(ell/ddd).*plot_N.^(1-ell/ddd));
+
+%visualize the error
+figure(1)
+plot(plot_N.^2,err_vec_avg,'k-','linewidth',3)
+hold on
+plot(plot_N.^2,err_vec_avg,'k.','markersize',40)
+plot(plot_N.^2,theory*err_vec_avg(1)/theory(1),'r--','linewidth',3)
+xlabel('N')
+ylabel('||sin(\Theta)||_2')
+set(gca,'fontsize',15)
+box on
+grid on
+legend('Simulation','','Theory','location','southwest')
+xscale log
+yscale log
+ylim([10^-13 10^-8])
+set(gca,'FontWeight','bold')
+
+
+%% auxiliary functions
+
+function p = local_row(X, S)
+
+%initialize
+p = zeros(1,12);
+
+%populate
+p(1)  = S(1);
+p(2)  = S(1)*X(1) - S(4)*X(4);
+p(3)  = S(1)*X(2) - S(5)*X(4);
+p(4)  = S(1)*X(3) - S(4)*X(4)^2 - S(5)*X(4)*X(5);
+p(5)  = S(2);
+p(6)  = S(2)*X(1) - S(4)*X(5);
+p(7)  = S(2)*X(2) - S(5)*X(5);
+p(8)  = S(2)*X(3) - S(5)*X(5)^2 - S(4)*X(4)*X(5);
+p(9)  = S(3);
+p(10) = S(4) + S(3)*X(1);
+p(11) = S(5) + S(3)*X(2);
+p(12) = S(3)*X(3) + S(4)*X(4) + S(5)*X(5);
+
+end
+
+
+%% auxiliary function for DE ansatz
+
+%for the DE (choice = 1 favors heat equation, choice = 2 favors transport equation)
+function p = local_row_DE(X)
+
+%local row
+p = [1, X(4), X(5), X(2), X(1)];
+
+end
+
+%for the normal vector
+function S = normal_vector(X,c)
+
+%compute the derivatives
+S = [0, 0, 0, 0, 1;
+    0, 0, 0, 1, 0;
+    0, 0, 0, 0, 0;
+    0, 1, 0, 0, 0;
+    0, 0, 1, 0, 0];
+
+%input the coefficients
+S = S*c;
+
+end
+
+
+
