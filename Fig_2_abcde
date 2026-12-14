@@ -1,0 +1,277 @@
+%% setup
+
+%mr clean
+clc
+clf
+clear
+close all
+
+%number of data points to consider
+N = 1000;
+
+%number of nearest neighbors to consider
+K = 10;
+
+%rng
+rng(1)
+
+%degree of local polynomial fit
+ell = 4;
+
+%number of GMLS iterations to perform
+J = 2;
+
+%domain
+a = -1;
+b = 2;
+
+
+%% generate data
+
+%random values and normalize
+t = a+(b-a)*rand(N,1);
+t = t';
+
+%include time in the data
+X = [t', exp(t')];
+
+
+%% estimate normal vectors: p = 0
+
+%keep track of normal directions
+S = zeros(2,N);
+T = zeros(2,N);
+
+%nearest neighbors
+[idx_all, ~] = knnsearch(X, X, 'K', K);
+
+%for each data point x_i, we will do the following:
+for i=1:N
+
+    %find the K nearest neighbors of x_i and store them in neighbor
+    index = idx_all(i,:);
+    neighbor = X(index,:);
+
+    %construct the matrix M_i
+    M = neighbor' - X(i,:)';
+
+    %take the SVD of M
+    [U,~,~] = svd(M);
+
+    %track the left singular vector corresponding to largest sv (tangent vector approximation)
+    T(:,i) = U(:,1);
+
+    %assign a normal vector and normalize it
+    S_temp = null(T(:,i)');
+    S(:,i) = S_temp(:,1)/norm(S_temp(:,1));
+
+
+    %% GMLS refinement
+
+    %iterate GMLS solver
+    for j=1:J
+
+        %project the differences onto tangent,normal plane for xi
+        x_proj = (M'*[T(:,i),S(:,i)])';
+
+        %form a vandermonde-like matrix
+        V = repmat(x_proj(1,2:end)',[1 ell]);
+        for p=1:size(V,2)
+            V(:,p) = V(:,p).^p;
+        end
+
+        %solve for the coefficients
+        coeff1 = (V\(x_proj(2,2:end))');
+        a1 = coeff1(1);
+
+        %update tangent vector
+        t_new = T(:,i) + a1*S(:,i);
+        t_new = t_new/norm(t_new);
+        T(:,i) = t_new;
+
+        %update normal vector
+        s_new = null(T(:,i)');
+        S(:,i) = s_new(:,1)/norm(s_new(:,1));
+
+    end
+end
+
+
+%% compute first derivatives
+
+%ratio of tangent vector to compute x_t and y_t
+X = [X, (T(2,:)'./T(1,:)')];
+
+
+%% fit DE to ansatz
+
+%initialize matrix
+H = zeros(size(local_row_DE(X(1,:))'*local_row_DE(X(1,:))));
+
+%populate the matrix
+for i = 1:N
+    H = H + local_row_DE(X(i,:))'*local_row_DE(X(i,:));
+end
+
+%take the SVD
+[~,sig,V] = svd(H,'econ');
+sig = diag(sig);
+
+%extract the coefficients
+my_coeff = V(:,end);
+
+%plot the singular values
+figure(1)
+semilogy(sig,'b.-','LineWidth',1.5,'markersize',40)
+xlabel('Index')
+ylabel('Singular Value')
+grid on
+set(gca,'fontsize',15)
+set(gca,'FontWeight','bold')
+
+
+%% extract normal vectors
+
+%initialize normal vector
+S_DE = zeros(3,N);
+
+%compute the normal vector
+for i = 1:N
+    S_DE(:,i) = normal_vector(X(i,:),my_coeff);
+end
+
+
+%% estimate prolongated infinitesimal generator
+
+%P'*P
+A = zeros(6,6);
+for i = 1:size(X,1)
+
+    % build small local rows for each S vector
+    p1 = local_row(X(i,:), S_DE(:,i));
+
+    % accumulate (P'*P)
+    A = A + p1'*p1;
+end
+
+%take the svd to approximate nullspace
+[~,sv,V] = svd(A);
+
+%singular values
+sv = diag(sv);
+
+%approximation of the coefficients
+c1 = V(:,end);
+c2 = V(:,end-1);
+
+
+%% error analysis
+
+%true nullspace vector
+truth = [1 0 0 0 0 0; 0 0 0 0 0 1]';
+
+%compute the error
+my_error = abs(sin(subspace(truth,[c1,c2])))
+
+
+%% plot stuff
+
+%plot of singular values
+figure(8)
+semilogy(sv,'k.-','LineWidth',1.5,'markersize',40)
+xlabel('Index')
+ylabel('Singular Value')
+grid on
+set(gca,'fontsize',15)
+set(gca,'FontWeight','bold')
+
+%labels for the bar plots
+nCoeffs_DE = length(my_coeff);
+labels_DE = arrayfun(@(k) sprintf('h%d', k-1), 1:nCoeffs_DE, 'UniformOutput', false);
+
+%bar plot for DE
+figure(69)
+bar(my_coeff, 'FaceColor', [0.5 0.7 1])
+xticks(1:nCoeffs_DE)
+xticklabels(labels_DE)
+xtickangle(45)
+grid on
+set(gca,'fontsize',15)
+ylim([-1.2 1.2])
+ylabel('Value')
+set(gca,'FontWeight','bold')
+
+%labels for the bar plots
+nCoeffs = length(c1);
+labels = arrayfun(@(k) sprintf('c%d', k-1), 1:nCoeffs, 'UniformOutput', false);
+
+%bar plot for c1
+figure(9)
+bar(c1, 'FaceColor', [1 0.5 0])
+xticks(1:nCoeffs)
+xticklabels(labels)
+xtickangle(45)
+grid on
+set(gca,'fontsize',15)
+ylim([-1.2 1.2])
+ylabel('Value')
+set(gca,'FontWeight','bold')
+
+%bar plot for c2
+figure(10)
+bar(c2, 'FaceColor', [1 0.5 0])
+xticks(1:nCoeffs)
+xticklabels(labels)
+xtickangle(45)
+grid on
+set(gca,'fontsize',15)
+ylim([-1.2 1.2])
+ylabel('Value')
+set(gca,'FontWeight','bold')
+
+
+%% auxiliary function for generator
+
+%for the generators
+function p = local_row(X, S)
+
+%initialize
+p = zeros(1,6);
+
+%populate
+p(1)  = S(1);
+p(2)  = S(1)*X(1) - X(3)*S(3);
+p(3)  = S(1)*X(2) - S(3)*X(3)^2;
+p(4)  = S(2);
+p(5)  = S(2)*X(1) + S(3);
+p(6)  = S(2)*X(2) + S(3)*X(3);
+
+end
+
+
+%% auxiliary function for DE ansatz
+
+%for the DE
+function p = local_row_DE(X)
+
+%local row
+p = [1, ...
+    X(1), X(2), X(3)];
+
+end
+
+%for the normal vector
+function S = normal_vector(X,c)
+
+%compute the derivatives
+S = [0, 1, 0, 0; ...
+    0, 0, 1, 0; ...
+    0, 0, 0, 1];
+
+%input the coefficients
+S = S*c;
+
+end
+
+
+
