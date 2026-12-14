@@ -1,0 +1,171 @@
+%% setup
+
+%mr clean
+clc
+clf
+clear
+close all
+
+%number of data points to consider ^2
+N = 140;
+
+%define noise level
+sigma = 0.01;
+rng(1)
+
+%domain
+aaa = -3;
+bbb = 3;
+
+%number of nearest neighbors to consider
+if sigma == 0
+    K = 30;
+elseif sigma == 0.01
+    K = 60;
+elseif sigma == 0.05
+    K = 120;
+elseif sigma == 0.1
+    K = 130;
+end
+
+
+%% generate data : u(t,x) = t^2 + x^2
+
+% uniformly distributed random samples in [a,b]^2
+X_clean = aaa + (bbb - aaa) * rand(N^2, 2);
+
+%collect the true data
+X_clean = [X_clean, (-X_clean(:,1).^2+X_clean(:,2).^2)];     
+
+%corrupt data with noise
+X = X_clean;
+X(:,3:end) = X(:,3:end) + randn(size(X_clean(:,3:end))) .* rms(X_clean(:,3:end)) * sigma;
+X_filt = X;
+
+
+%% estimate normal vectors: p = 0
+
+%keep track of normal directions
+S = zeros(3,N);
+T1 = zeros(3,N);
+T2 = zeros(3,N);
+
+%nearest neighbors
+[idx_all, ~] = knnsearch(X, X, 'K', K);
+
+%for each data point x_i, we will do the following:
+for i=1:size(X,1)
+
+    %find the K nearest neighbors of x_i and store them in neighbor
+    index = idx_all(i,:);
+    neighbor = X(index,:);
+
+    %construct the matrix M_i
+    M = neighbor' - X(i,:)';
+
+    %take the SVD of M
+    [U,~,~] = svd(M);
+
+    %track the left singular vector corresponding to largest sv (tangent vector approximation)
+    T1(:,i) = U(:,1);
+    T2(:,i) = U(:,2);
+
+    %find normal vector
+    S_temp = null([T1(:,i),T2(:,i)]');
+    S(:,i) = S_temp/norm(S_temp);
+
+end
+
+
+%% step 7 - estimate prolongated infinitesimal generator
+
+%initialize data matrix P
+A = zeros(12,12);
+
+%populate matrix P 
+for i=1:N^2
+
+    %get the rows
+    p1 = local_row(X_filt(i,:), S(:,i));
+
+    %accumulate
+    A = A + p1'*p1;
+
+end
+
+%take the svd to approximate nullspace
+[~,sv,V] = svd(A);
+
+%singular values
+sv = diag(sv);
+
+%approximation of the coefficients
+c1 = V(:,end);
+c2 = V(:,end-1);
+c3 = V(:,end-2);
+c4 = V(:,end-3);
+
+
+%% nice visualization
+
+%load determinstic sv
+sv_det = 1.0e+05 * ...
+   [1.395646776501486
+   1.371991316570559
+   0.574973264825214
+   0.369383611494457
+   0.296393987110810
+   0.074988131683063
+   0.072610628155950
+   0.009199708814852
+   0.000000000000001
+   0.000000000000001
+   0.000000000000001
+   0.000000000000001];
+
+%plot of singular values
+figure(8)
+hold on
+semilogy(sv_det,'k.-','LineWidth',1.5,'markersize',40)
+semilogy(sv,'m.-','LineWidth',1.5,'markersize',40)
+xlabel('Index')
+ylabel('Singular Value')
+grid on
+set(gca,'fontsize',15)
+set(gca, 'YScale', 'log')
+box on
+set(gca,'FontWeight','bold')
+
+
+%% error
+
+%true nullspace vector
+truth = [-1/2 0 0 0 0 0 0 0 0 1 0 0; 0 0 0 0 1/2 0 0 0 0 0 1 0; 0 0 1 0 0 1 0 0 0 0 0 0; 0 1 0 0 0 0 1 0 0 0 0 2]';
+
+%do the average
+fprintf('\n\n Error between subspaces \n\n')
+err_vec = abs(sin(subspace(truth,[c1, c2, c3, c4])))
+
+
+%% auxiliary functions for symmetry
+
+function p = local_row(X, S)
+
+%initialize
+p = zeros(1,12);
+
+%populate
+p(1)  = S(1);
+p(2)  = S(1)*X(1);
+p(3)  = S(1)*X(2);
+p(4)  = S(1)*X(3);
+p(5) = S(2);
+p(6) = S(2)*X(1);
+p(7) = S(2)*X(2);
+p(8) = S(2)*X(3);
+p(9) = S(3);
+p(10) = S(3)*X(1);
+p(11) = S(3)*X(2);
+p(12) = S(3)*X(3);
+
+end
